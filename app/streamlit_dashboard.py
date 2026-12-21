@@ -6,12 +6,12 @@ import sys
 import pandas as pd
 import streamlit as st
 
-# Ensure root directory is on sys.path for clean imports
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from data.generate_synthetic_trade_data import generate_data
+from src.agents.copilot import TradeAuditCopilot
 from src.policy_engine.auditor import TradeComplianceAuditor
 from src.storage.db import LocalAuditStore
 
@@ -21,24 +21,25 @@ st.set_page_config(
     layout="wide",
 )
 
-# Auto-generate synthetic fixtures if running on a fresh clone / Streamlit Cloud
 INVOICE_DIR = ROOT_DIR / "data" / "synthetic_invoices"
 if not INVOICE_DIR.exists() or not list(INVOICE_DIR.glob("*.json")):
     generate_data()
-
 
 @st.cache_resource
 def get_auditor() -> TradeComplianceAuditor:
     return TradeComplianceAuditor(str(ROOT_DIR / "configs" / "fta_rules.yaml"))
 
-
 @st.cache_resource
 def get_store() -> LocalAuditStore:
     return LocalAuditStore(str(ROOT_DIR / "data" / "trade_audit.duckdb"))
 
+@st.cache_resource
+def get_copilot() -> TradeAuditCopilot:
+    return TradeAuditCopilot()
 
 auditor = get_auditor()
 store = get_store()
+copilot = get_copilot()
 
 st.title("🛡️ FTA Trade Finance Sentinel")
 st.caption(
@@ -46,7 +47,6 @@ st.caption(
     f"Active Policy: **{auditor.policy_version}** | Storage: **Local DuckDB**"
 )
 
-# Load synthetic shipment packets
 shipment_files = sorted(INVOICE_DIR.glob("*.json"))
 shipments = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in shipment_files}
 
@@ -108,7 +108,6 @@ with tab_audit:
         sim_shipment["bill_of_lading"]["on_board_date"] = sim_on_board
         sim_shipment["commercial_invoice"]["ctsh_tariff_shift_verified"] = sim_ctsh
 
-        # Run deterministic policy audit
         result = auditor.audit_shipment(sim_shipment)
 
         st.divider()
@@ -129,9 +128,25 @@ with tab_audit:
             for err in result["discrepancies"]:
                 st.write(f"- {err}")
 
-        if st.button("💾 Persist Audit Decision to DuckDB", type="primary"):
-            store.log_audit(result)
-            st.toast(f"Audit logged for {result['shipment_id']} ({result['audit_status']})")
+        btn1, btn2 = st.columns(2)
+        with btn1:
+            if st.button("💾 Persist Audit Decision to DuckDB", type="primary", use_container_width=True):
+                store.log_audit(result)
+                st.toast(f"Audit logged for {result['shipment_id']} ({result['audit_status']})")
+        with btn2:
+            generate_memo = st.button("📝 Generate Bank Compliance Memo", use_container_width=True)
+
+        if generate_memo:
+            with st.spinner("Drafting grounded banking & customs compliance memo..."):
+                memo_md = copilot.draft_compliance_memo(sim_shipment, result)
+            st.markdown("---")
+            st.markdown(memo_md)
+            st.download_button(
+                label="⬇️ Download Compliance Memo (.md)",
+                data=memo_md,
+                file_name=f"{result['shipment_id']}_compliance_memo.md",
+                mime="text/markdown",
+            )
 
 with tab_history:
     st.subheader("Immutable Local Compliance Audit Log (DuckDB)")
