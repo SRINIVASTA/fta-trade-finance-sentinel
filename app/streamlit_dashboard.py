@@ -13,6 +13,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from data.generate_synthetic_trade_data import generate_data
 from src.agents.copilot import TradeAuditCopilot
+from src.ingestion.parser import load_and_validate_packet
 from src.policy_engine.auditor import TradeComplianceAuditor
 from src.storage.db import LocalAuditStore
 
@@ -86,7 +87,7 @@ st.caption(
 )
 
 shipment_files = sorted(INVOICE_DIR.glob("*.json"))
-shipments = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in shipment_files}
+shipments = {f.stem: load_and_validate_packet(f) for f in shipment_files}
 
 tab_audit, tab_history = st.tabs(["🔍 Live Shipment Audit & What-If Sandbox", "🗄️ DuckDB Audit Trail"])
 
@@ -101,16 +102,18 @@ with tab_audit:
             format_func=lambda k: f"{k} — {shipments[k]['exporter']['name']}",
         )
         base_shipment = shipments[selected_id]
+        lc_info = base_shipment["letter_of_credit"]
 
-        st.markdown("**Trade Metadata**")
+        st.markdown("**Trade & Banking Metadata**")
         st.write(f"**Exporter:** {base_shipment['exporter']['name']}")
-        st.write(
-            f"**Origin / Dest:** {base_shipment['letter_of_credit']['port_of_loading']} ➔ "
-            f"{base_shipment['letter_of_credit']['port_of_discharge']}"
-        )
+        st.write(f"**Importer:** {base_shipment['importer']['name']} ({base_shipment['importer']['country']})")
+        st.write(f"**LC Reference:** `{lc_info['lc_number']}` ({lc_info['incoterms']})")
+        st.write(f"**Issuing Bank:** {lc_info['issuing_bank']}")
+        st.write(f"**Advising Bank:** {lc_info['advising_bank']}")
+        st.write(f"**Origin / Dest:** {lc_info['port_of_loading']} ➔ {lc_info['port_of_discharge']}")
         st.write(f"**HSN Code:** `{base_shipment['commercial_invoice']['hsn_code']}`")
-        st.write(f"**LC Limit:** `${base_shipment['letter_of_credit']['lc_amount_usd']:,.2f}`")
-        st.write(f"**Latest Ship Date:** `{base_shipment['letter_of_credit']['latest_shipment_date']}`")
+        st.write(f"**LC Limit:** `${lc_info['lc_amount_usd']:,.2f}`")
+        st.write(f"**Latest Ship Date:** `{lc_info['latest_shipment_date']}`")
 
     with col_sim:
         st.subheader("2. Interactive Policy & LC Sandbox")
