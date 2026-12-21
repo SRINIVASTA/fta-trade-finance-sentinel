@@ -1,0 +1,143 @@
+import copy
+import json
+from pathlib import Path
+import sys
+
+import pandas as pd
+import streamlit as st
+
+# Ensure root directory is on sys.path for clean imports
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from data.generate_synthetic_trade_data import generate_data
+from src.policy_engine.auditor import TradeComplianceAuditor
+from src.storage.db import LocalAuditStore
+
+st.set_page_config(
+    page_title="FTA Trade Finance Sentinel",
+    page_icon="🛡️",
+    layout="wide",
+)
+
+# Auto-generate synthetic fixtures if running on a fresh clone / Streamlit Cloud
+INVOICE_DIR = ROOT_DIR / "data" / "synthetic_invoices"
+if not INVOICE_DIR.exists() or not list(INVOICE_DIR.glob("*.json")):
+    generate_data()
+
+
+@st.cache_resource
+def get_auditor() -> TradeComplianceAuditor:
+    return TradeComplianceAuditor(str(ROOT_DIR / "configs" / "fta_rules.yaml"))
+
+
+@st.cache_resource
+def get_store() -> LocalAuditStore:
+    return LocalAuditStore(str(ROOT_DIR / "data" / "trade_audit.duckdb"))
+
+
+auditor = get_auditor()
+store = get_store()
+
+st.title("🛡️ FTA Trade Finance Sentinel")
+st.caption(
+    f"Policy-as-Code Compliance & UCP 600 Letter of Credit Audit Engine | "
+    f"Active Policy: **{auditor.policy_version}** | Storage: **Local DuckDB**"
+)
+
+# Load synthetic shipment packets
+shipment_files = sorted(INVOICE_DIR.glob("*.json"))
+shipments = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in shipment_files}
+
+tab_audit, tab_history = st.tabs(["🔍 Live Shipment Audit & What-If Sandbox", "🗄️ DuckDB Audit Trail"])
+
+with tab_audit:
+    col_select, col_sim = st.columns([1, 2])
+
+    with col_select:
+        st.subheader("1. Select Export Packet")
+        selected_id = st.selectbox(
+            "Shipment ID",
+            options=list(shipments.keys()),
+            format_func=lambda k: f"{k} — {shipments[k]['exporter']['name']}",
+        )
+        base_shipment = shipments[selected_id]
+
+        st.markdown("**Trade Metadata**")
+        st.write(f"**Exporter:** {base_shipment['exporter']['name']}")
+        st.write(f"**Origin / Dest:** {base_shipment['letter_of_credit']['port_of_loading']} ➔ {base_shipment['letter_of_credit']['port_of_discharge']}")
+        st.write(f"**HSN Code:** `{base_shipment['commercial_invoice']['hsn_code']}`")
+        st.write(f"**LC Limit:** `${base_shipment['letter_of_credit']['lc_amount_usd']:,.2f}`")
+        st.write(f"**Latest Ship Date:** `{base_shipment['letter_of_credit']['latest_shipment_date']}`")
+
+    with col_sim:
+        st.subheader("2. Interactive Policy & LC Sandbox")
+        sim_shipment = copy.deepcopy(base_shipment)
+
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            sim_inv_amount = st.number_input(
+                "Invoice Amount (USD)",
+                min_value=1000.0,
+                value=float(base_shipment["commercial_invoice"]["invoice_amount_usd"]),
+                step=5000.0,
+            )
+        with c2:
+            fob_val = float(base_shipment["commercial_invoice"]["fob_value_usd"])
+            sim_bom_cost = st.number_input(
+                "Imported BOM Cost (USD)",
+                min_value=0.0,
+                max_value=fob_val,
+                value=float(base_shipment["commercial_invoice"]["imported_bom_cost_usd"]),
+                step=2500.0,
+            )
+        with c3:
+            sim_on_board = st.text_input(
+                "BoL On-Board Date (YYYY-MM-DD)",
+                value=base_shipment["bill_of_lading"]["on_board_date"],
+            )
+
+        sim_ctsh = st.checkbox(
+            "Change in Tariff Sub-Heading (CTSH) Verified",
+            value=bool(base_shipment["commercial_invoice"]["ctsh_tariff_shift_verified"]),
+        )
+
+        sim_shipment["commercial_invoice"]["invoice_amount_usd"] = sim_inv_amount
+        sim_shipment["commercial_invoice"]["imported_bom_cost_usd"] = sim_bom_cost
+        sim_shipment["bill_of_lading"]["on_board_date"] = sim_on_board
+        sim_shipment["commercial_invoice"]["ctsh_tariff_shift_verified"] = sim_ctsh
+
+        # Run deterministic policy audit
+        result = auditor.audit_shipment(sim_shipment)
+
+        st.divider()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Calculated DVA", f"{result['calculated_dva_pct']}%", f"Req: {result['required_dva_pct']}%")
+        m2.metric("FTA Duty-Free", "YES (0%)" if result["fta_eligible"] else "NO (MFN)")
+        m3.metric("Estimated Duty Saved", f"${result['duty_saved_usd']:,.2f}")
+        m4.metric("Decision Gate", result["audit_status"])
+
+        if result["audit_status"] == "APPROVED_ZERO_DUTY":
+            st.success(f"✅ **APPROVED:** Zero-duty EU FTA eligibility confirmed. Estimated tariff savings: **${result['duty_saved_usd']:,.2f}**.")
+        elif result["audit_status"] == "ESCALATE_HITL_REVIEW":
+            st.warning("⚠️ **HUMAN-IN-THE-LOOP (HITL) ESCALATION REQUIRED:**")
+            for reason in result["hitl_reasons"]:
+                st.write(f"- {reason}")
+        else:
+            st.error("🚨 **REJECTED — COMPLIANCE / UCP 600 DISCREPANCIES DETECTED:**")
+            for err in result["discrepancies"]:
+                st.write(f"- {err}")
+
+        if st.button("💾 Persist Audit Decision to DuckDB", type="primary"):
+            store.log_audit(result)
+            st.toast(f"Audit logged for {result['shipment_id']} ({result['audit_status']})")
+
+with tab_history:
+    st.subheader("Immutable Local Compliance Audit Log (DuckDB)")
+    records = store.fetch_recent_audits(limit=50)
+    if records:
+        df = pd.DataFrame(records)
+        st.dataframe(df, use_container_width=True)
+    else:
+        st.info("No audits logged yet. Run a shipment audit and click **Persist Audit Decision to DuckDB**.")
