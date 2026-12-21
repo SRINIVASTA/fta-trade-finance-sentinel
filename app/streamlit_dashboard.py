@@ -24,7 +24,8 @@ st.set_page_config(
 )
 
 INVOICE_DIR = ROOT_DIR / "data" / "synthetic_invoices"
-if not INVOICE_DIR.exists() or not list(INVOICE_DIR.glob("*.json")):
+EXPECTED_FILES = [f"EXP-IND-2026-00{i}.json" for i in range(1, 5)]
+if not INVOICE_DIR.exists() or not all((INVOICE_DIR / f).exists() for f in EXPECTED_FILES):
     generate_data()
 
 @st.cache_resource
