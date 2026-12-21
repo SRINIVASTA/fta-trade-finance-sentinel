@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -33,14 +34,51 @@ def get_auditor() -> TradeComplianceAuditor:
 def get_store() -> LocalAuditStore:
     return LocalAuditStore(str(ROOT_DIR / "data" / "trade_audit.duckdb"))
 
-@st.cache_resource
-def get_copilot() -> TradeAuditCopilot:
-    return TradeAuditCopilot()
-
 auditor = get_auditor()
 store = get_store()
-copilot = get_copilot()
 
+# --- SIDEBAR: API Key Configuration & Admin Controls ---
+with st.sidebar:
+    st.header("⚙️ Engine & Copilot Settings")
+
+    env_key = os.getenv("GEMINI_API_KEY", "")
+    user_api_key = st.text_input(
+        "Google Gemini API Key (Optional)",
+        value=env_key,
+        type="password",
+        placeholder="AIzaSy...",
+        help="Enter your Gemini API key for live AI-drafted banking memos. Leave blank for deterministic offline mode.",
+    )
+
+    if user_api_key.strip():
+        os.environ["GEMINI_API_KEY"] = user_api_key.strip()
+        st.success("🟢 **AI Copilot Mode:** Gemini 2.5 Flash Active")
+    else:
+        os.environ.pop("GEMINI_API_KEY", None)
+        st.info("🟡 **Offline Mode:** Deterministic Rule Templates Active")
+
+    st.divider()
+    st.subheader("🛠️ Demo & Storage Controls")
+
+    if st.button("🔄 Regenerate Synthetic Fixtures", use_container_width=True):
+        generate_data()
+        st.toast("Synthetic trade packets regenerated!")
+        st.rerun()
+
+    if st.button("🗑️ Clear DuckDB Audit History", use_container_width=True):
+        store.conn.execute("DELETE FROM compliance_audit_log")
+        st.toast("Local DuckDB audit log cleared!")
+        st.rerun()
+
+    st.divider()
+    st.caption(
+        "**Governance Note:** All tariff calculations, DVA %, and UCP 600 tolerances execute "
+        "deterministically in Python before any LLM call."
+    )
+
+copilot = TradeAuditCopilot()
+
+# --- MAIN WORKSPACE ---
 st.title("🛡️ FTA Trade Finance Sentinel")
 st.caption(
     f"Policy-as-Code Compliance & UCP 600 Letter of Credit Audit Engine | "
@@ -66,7 +104,10 @@ with tab_audit:
 
         st.markdown("**Trade Metadata**")
         st.write(f"**Exporter:** {base_shipment['exporter']['name']}")
-        st.write(f"**Origin / Dest:** {base_shipment['letter_of_credit']['port_of_loading']} ➔ {base_shipment['letter_of_credit']['port_of_discharge']}")
+        st.write(
+            f"**Origin / Dest:** {base_shipment['letter_of_credit']['port_of_loading']} ➔ "
+            f"{base_shipment['letter_of_credit']['port_of_discharge']}"
+        )
         st.write(f"**HSN Code:** `{base_shipment['commercial_invoice']['hsn_code']}`")
         st.write(f"**LC Limit:** `${base_shipment['letter_of_credit']['lc_amount_usd']:,.2f}`")
         st.write(f"**Latest Ship Date:** `{base_shipment['letter_of_credit']['latest_shipment_date']}`")
@@ -118,7 +159,10 @@ with tab_audit:
         m4.metric("Decision Gate", result["audit_status"])
 
         if result["audit_status"] == "APPROVED_ZERO_DUTY":
-            st.success(f"✅ **APPROVED:** Zero-duty EU FTA eligibility confirmed. Estimated tariff savings: **${result['duty_saved_usd']:,.2f}**.")
+            st.success(
+                f"✅ **APPROVED:** Zero-duty EU FTA eligibility confirmed. "
+                f"Estimated tariff savings: **${result['duty_saved_usd']:,.2f}**."
+            )
         elif result["audit_status"] == "ESCALATE_HITL_REVIEW":
             st.warning("⚠️ **HUMAN-IN-THE-LOOP (HITL) ESCALATION REQUIRED:**")
             for reason in result["hitl_reasons"]:
