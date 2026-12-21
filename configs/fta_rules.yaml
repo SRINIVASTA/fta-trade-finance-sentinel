@@ -1,4 +1,3 @@
-```yaml
 policy_metadata:
   version: "IND-FTA-2026.1"
   effective_date: "2026-12-01"
@@ -7,14 +6,14 @@ policy_metadata:
     - "India-EU Trade & Cooperation Agreement - Rules of Origin Protocol"
 
 ucp_600_tolerances:
-  invoice_amount_tolerance_pct: 0.0        # Strict match unless LC specifies 'about'
-  quantity_tolerance_pct: 5.0              # Standard Art. 30(b) tolerance for bulk/units
-  max_presentation_days_after_shipment: 21 # UCP 600 Art. 14(c)
+  invoice_amount_tolerance_pct: 0.0
+  quantity_tolerance_pct: 5.0
+  max_presentation_days_after_shipment: 21
   require_exact_port_match: true
 
 fta_rules_of_origin:
-  default_min_dva_pct: 35.0                # Minimum Domestic Value Addition (%)
-  hitl_borderline_buffer_pct: 2.0          # Escalate to human if DVA is within 2% of threshold
+  default_min_dva_pct: 35.0
+  hitl_borderline_buffer_pct: 2.0
 
   hsn_chapters:
     "8517":
@@ -22,7 +21,7 @@ fta_rules_of_origin:
       standard_mfn_duty_pct: 12.0
       fta_preferential_duty_pct: 0.0
       min_dva_pct: 35.0
-      require_ctsh_shift: true             # Change in Tariff Sub-Heading required
+      require_ctsh_shift: true
     "8504":
       description: "Electrical Transformers & Grid Converters"
       standard_mfn_duty_pct: 8.5
